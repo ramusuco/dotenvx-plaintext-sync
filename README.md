@@ -1,211 +1,55 @@
 # dotenvx-plaintext-sync
 
-CLI tool for syncing encrypted `.env` files across teams using dotenvx.
+`dxps` encrypts and decrypts `.env` files with [dotenvx](https://dotenvx.com/). It never prints file contents, even with `-v`.
 
-## Why dotenvx-plaintext-sync?
+## Setup
 
-[dotenvx](https://dotenvx.com/) is a great tool for encrypting `.env` files. It's designed to run apps with encrypted env files directly (`dotenvx run`), but sometimes you need **plaintext** `.env` files:
+Requires Python 3.11+ and both `git` and `dotenvx` on your PATH.
 
-- Your framework reads `.env` directly
-- You want to keep existing workflows
-- You need to inspect values during debugging
-
-### The problem with plaintext workflows
-
-When decrypting `.env` files manually, operational risks emerge:
-
-- **Path mistakes** - Typing paths manually every time leads to errors
-- **OS differences** - Path separators and behaviors vary across systems
-- **Multi-environment chaos** - Managing dev/staging/production separately is tedious
-- **Accidental commits** - Easy to forget gitignore and leak secrets
-
-### How dotenvx-plaintext-sync helps
-
-| Problem | Solution |
-|---------|----------|
-| Path mistakes | Config file manages all paths centrally |
-| OS differences | Consistent interface across platforms |
-| Multi-environment | Just specify env name: `dxps encrypt development` |
-| Accidental commits | Auto-configures gitignore, validates env paths are protected |
-| Overwriting team values | Append-only encryption preserves existing keys |
-| Losing local changes | Non-destructive decrypt outputs to `latest/`, not your working file |
-| Over-sharing keys | Separate key files per environment |
-
-## Prerequisites
-
-- Python 3.11+
-- [dotenvx](https://dotenvx.com/docs/install):
-
-```bash
-# npm
-npm install -g @dotenvx/dotenvx
-
-# brew
-brew install dotenvx/brew/dotenvx
-
-# curl
-curl -sfS https://dotenvx.sh | sh
-```
-
-## Installation
-
-```bash
+```sh
 pip install dotenvx-plaintext-sync
 ```
 
-## Quick Start
-
-```bash
-# 1. Initialize in your project
-cd your-project
-dxps init
-
-# 2. Create your plaintext env file
-echo "API_KEY=secret123" > envs/.env.development
-
-# 3. Encrypt it
-dxps encrypt development
-# → Creates enc/.env.development.enc and envs/keys/development.keys
-
-# 4. Share envs/keys/development.keys with your team securely
-
-# 5. Commit the encrypted file
-git add enc/.env.development.enc
-git commit -m "Add encrypted development env"
-```
-
-## Directory Structure
-
-After `dxps init`:
-
-```
-your-project/
-├── dxps.json               # Configuration
-├── enc/                    # Encrypted files (commit these)
-│   └── .env.development.enc
-├── envs/                   # Local files (gitignored)
-│   ├── .env.development    # Plaintext source
-│   ├── .env.staging
-│   ├── .env.production
-│   ├── keys/               # Key files
-│   │   └── development.keys
-│   └── latest/             # Decrypted output
-│       └── .env.development
-└── .gitignore              # Updated automatically
-```
+Add `envs/` to `.gitignore`, then create `envs/.env.development`. In a Git repository, plaintext files and keys must be ignored and untracked.
 
 ## Usage
 
-### Encrypt
+| Command | Input | Output |
+|---|---|---|
+| `dxps encrypt development` | `envs/.env.development` | `enc/.env.development.enc` |
+| `dxps decrypt development` | `enc/.env.development.enc` | `envs/latest/.env.development` |
 
-Add or update keys in your plaintext file, then encrypt:
+Replace `development` with any environment name using ASCII letters, digits, hyphens or underscores.
 
-```bash
-dxps encrypt development
-```
-
-- First run: generates key file and `.enc`
-- Subsequent runs: **adds** new keys to existing `.enc` (doesn't overwrite existing values)
-
-### Update existing values
-
-To update values that already exist in the encrypted file:
-
-```bash
-dxps encrypt development --update
-```
-
-This will:
-1. Compare your plaintext file with the encrypted file
-2. Show a diff of changes (new keys and updated values)
-3. Ask for confirmation before applying
-
-```
-=== Changes to be applied ===
-
-[NEW]
-  + NEW_API_KEY
-
-[UPDATE]
-  ~ DATABASE_URL
-  ~ SECRET_KEY
-
-Apply these changes? [y/N]:
-```
-
-### Decrypt
-
-Decrypt to `latest/` directory (safe, doesn't overwrite your working file):
-
-```bash
-dxps decrypt development
-# → Output: envs/latest/.env.development
-```
-
-### Pull
-
-Decrypt and apply directly to your working file in one step:
-
-```bash
-dxps pull development
-# → Decrypts and copies to envs/.env.development
-```
+- **Encryption replaces the entire encrypted file.** Omitted keys are removed. Comments may remain readable.
+- The first encryption creates `envs/keys/development.keys`. Keep it for decryption and re-encryption. Never commit it.
+- Decryption asks before overwriting an existing file. After a forced shutdown, check the output directory for plaintext leftovers matching `.env.*.dxps-*`.
 
 ## Configuration
 
-Edit `dxps.json`:
+Create `dxps.json` in the directory where you run `dxps` to override any default paths. Update `.gitignore` if you move plaintext files or keys.
+
+### Separate output (recommended)
+
+These defaults work without a config file. Review decrypted files in `envs/latest/` without changing your working files.
 
 ```json
 {
-  "env_dir": "envs",
-  "envs": {
-    "development": "envs/.env.development",
-    "staging": "envs/.env.staging",
-    "production": "envs/.env.production"
-  },
-  "enc_dir": "enc",
-  "work_dir": "tmp/dxps"
+  "plain_dir": "envs",
+  "encrypted_dir": "enc",
+  "decrypted_dir": "envs/latest",
+  "keys_dir": "envs/keys"
 }
 ```
 
-Or use `pyproject.toml`:
+### Decrypt directly into the working file
 
-```toml
-[tool.dxps]
-env_dir = "envs"
-enc_dir = "enc"
-
-[tool.dxps.envs]
-development = "envs/.env.development"
-staging = "envs/.env.staging"
-production = "envs/.env.production"
-```
-
-### Custom paths example
+Override just `decrypted_dir` to match the default `plain_dir`. If `envs/.env.development` already exists, `dxps decrypt development` asks before replacing it.
 
 ```json
 {
-  "env_dir": "config/env",
-  "envs": {
-    "dev": "config/env/.env.dev",
-    "prod": "config/env/.env.prod"
-  }
+  "decrypted_dir": "envs"
 }
 ```
 
-**Note:** All env paths must be under `env_dir`. This is enforced to ensure gitignore protection.
-
-## Design Principles
-
-- **Safe by default** - `encrypt` only adds new keys, use `--update` to modify existing values
-- **Non-destructive** - `decrypt` outputs to `latest/`, use `pull` to apply to working file
-- **Validated** - Checks that all values are encrypted, env paths are protected
-- **Confirmed** - Updates require explicit `y/N` confirmation
-
-## License
-
-MIT
-
-## References
-
-- [dotenvx Documentation](https://dotenvx.com/docs)
+[MIT License](LICENSE)

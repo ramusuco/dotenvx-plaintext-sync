@@ -1,42 +1,42 @@
 import click
-import logging
 
-from dotenvx_plaintext_sync import encryption, decryption
+from dotenvx_plaintext_sync.config import Config
+from dotenvx_plaintext_sync.crypto import Action, transform
 
 
 @click.group()
-@click.option("-v", "--verbose", is_flag=True, help="Enable verbose output")
+@click.option("-v", "--verbose", is_flag=True, help="Show progress without file contents.")
 def cli(verbose: bool) -> None:
-    level = logging.DEBUG if verbose else logging.INFO
-    logging.basicConfig(
-        level=level,
-        format="%(message)s",
-    )
+    """Encrypt or decrypt an environment file with dotenvx."""
+    if verbose:
+        click.echo("Checking configuration and input files...", err=True)
 
 
 @cli.command()
 @click.argument("env")
-@click.option("--update", is_flag=True, help="Update existing values (with confirmation)")
-def encrypt(env: str, update: bool) -> None:
-    encryption.main(env, update=update)
+def encrypt(env: str) -> None:
+    """Replace the encrypted file with the complete local file."""
+    _run("encrypt", env)
 
 
 @cli.command()
 @click.argument("env")
 def decrypt(env: str) -> None:
-    decryption.main(env)
+    """Write the decrypted file to the configured output directory."""
+    _run("decrypt", env)
 
 
-@cli.command()
-@click.argument("env")
-def pull(env: str) -> None:
-    decryption.pull(env)
+def _run(action: Action, env: str) -> None:
+    try:
+        cfg = Config.load()
+    except (OSError, ValueError, TypeError):
+        raise click.ClickException("Check dxps.json for invalid paths or unknown settings.") from None
 
-
-@cli.command()
-def init() -> None:
-    from dotenvx_plaintext_sync.init import run_init
-    run_init()
+    try:
+        transform(action, env, cfg)
+    except (OSError, ValueError):
+        raise click.ClickException("Check file permissions, paths and UTF-8 encoding.") from None
+    click.echo(f"dotenvx {action} completed.")
 
 
 def main() -> None:
