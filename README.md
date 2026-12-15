@@ -4,10 +4,10 @@
 
 ## Setup
 
-Requires Python 3.11+ and both `git` and `dotenvx` on your PATH.
+Requires Python 3.11+ and both Git and dotenvx on your PATH. Tested with [dotenvx 1.51.1](https://github.com/dotenvx/dotenvx/releases/tag/v1.51.1). Install from the repository root.
 
 ```sh
-pip install dotenvx-plaintext-sync
+python -m pip install .
 ```
 
 Add `envs/` to `.gitignore`, then create `envs/.env.development`. In a Git repository, plaintext files and keys must be ignored and untracked.
@@ -21,7 +21,8 @@ Add `envs/` to `.gitignore`, then create `envs/.env.development`. In a Git repos
 
 Replace `development` with any environment name using ASCII letters, digits, hyphens or underscores.
 
-- **Encryption replaces the entire encrypted file.** Omitted keys are removed. Comments may remain readable.
+- **Encryption replaces the entire encrypted file** after verifying that it decrypts to the original values. Omitted keys are removed. Keep secrets out of comments.
+- Use UTF-8 and unique `KEY=value` assignments. Quote multiline values. Empty files and malformed assignments are rejected.
 - The first encryption creates `envs/keys/development.keys`. Keep it for decryption and re-encryption. Never commit it.
 - Decryption asks before overwriting an existing file. After a forced shutdown, check the output directory for plaintext leftovers matching `.env.*.dxps-*`.
 

@@ -1,11 +1,15 @@
 import json
+import os
 import shutil
 import subprocess
 import unittest
+from contextlib import chdir
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from click.testing import CliRunner
+from filelock import FileLock
 
 from dotenvx_plaintext_sync.cli import cli
 from dotenvx_plaintext_sync.crypto import _publish
@@ -20,7 +24,8 @@ SECRET = "dummy-value-never-print"
 class CliTests(unittest.TestCase):
     def setUp(self):
         self.runner = CliRunner()
-        self.enterContext(self.runner.isolated_filesystem())
+        directory = self.enterContext(TemporaryDirectory())
+        self.enterContext(chdir(directory))
         Path(".gitignore").write_text("envs/\n", encoding="utf-8")
         PLAIN.parent.mkdir()
         PLAIN.write_text(f"PRIVATE_SETTING={SECRET}\n", encoding="utf-8")
@@ -61,7 +66,9 @@ class CliTests(unittest.TestCase):
         KEY.parent.mkdir()
         KEY.touch()
         original = ENC.read_bytes()
-        self.enterContext(patch("dotenvx_plaintext_sync.crypto.in_repository", return_value=False))
+        self.enterContext(
+            patch("dotenvx_plaintext_sync.crypto.require_ignored", return_value=False)
+        )
         failure = subprocess.CalledProcessError(
             17, "dotenvx", output=SECRET.encode(), stderr=SECRET.encode()
         )
@@ -94,7 +101,10 @@ class CliTests(unittest.TestCase):
         Path(".gitignore").write_text("*.keys\n", encoding="utf-8")
         self.assertIn(".gitignore", self.invoke("encrypt", "development", code=1))
         Path(".gitignore").write_text(".env.*\n*.keys\n", encoding="utf-8")
-        with patch("dotenvx_plaintext_sync.crypto._run_dotenvx", return_value="X=encrypted:d"):
+        with patch(
+            "dotenvx_plaintext_sync.crypto._run_dotenvx",
+            side_effect=["PRIVATE_SETTING=encrypted:d", PLAIN.read_text()],
+        ):
             self.invoke("encrypt", "development")
         KEY.parent.mkdir(exist_ok=True)
         KEY.touch()
@@ -120,7 +130,7 @@ class CliTests(unittest.TestCase):
     def test_json_direct_decrypt_requires_confirmation(self):
         Path("dxps.json").write_text(json.dumps({"decrypted_dir": "envs"}))
         ENC.parent.mkdir()
-        ENC.write_text("PRIVATE_SETTING=encrypted:dummy\n")
+        ENC.write_text("X=encrypted:dummy\n")
         KEY.parent.mkdir()
         KEY.touch()
         with patch("dotenvx_plaintext_sync.crypto._run_dotenvx", return_value="X=test\n") as run:
@@ -131,17 +141,15 @@ class CliTests(unittest.TestCase):
             self.assertEqual(PLAIN.read_text(), "X=test\n")
 
     def test_failed_replace_leaves_old_file_and_no_staging_file(self):
-        with patch.object(Path, "replace", side_effect=OSError):
-            with self.assertRaises(OSError):
-                _publish(PLAIN, "new", False)
+        with patch.object(Path, "replace", side_effect=OSError), self.assertRaises(OSError):
+            _publish(PLAIN, "new", False)
         self.assertIn(SECRET, PLAIN.read_text())
         self.assertEqual(list(PLAIN.parent.iterdir()), [PLAIN])
 
     def test_interrupted_write_preserves_previous_output(self):
         original = PLAIN.read_bytes()
-        with patch("os.fsync", side_effect=KeyboardInterrupt):
-            with self.assertRaises(KeyboardInterrupt):
-                _publish(PLAIN, "new contents", False)
+        with patch("os.fsync", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            _publish(PLAIN, "new contents", False)
         self.assertEqual(PLAIN.read_bytes(), original)
         self.assertEqual(list(PLAIN.parent.iterdir()), [PLAIN])
 
@@ -161,15 +169,22 @@ class CliTests(unittest.TestCase):
             self.assertEqual(LATEST.read_text(), "X=test\n")
 
     def test_custom_json_directories_without_repository(self):
-        Path("dxps.json").write_text(json.dumps({
-            "plain_dir": "local",
-            "encrypted_dir": "shared",
-            "decrypted_dir": "preview",
-            "keys_dir": "local/keys",
-        }))
+        Path("dxps.json").write_text(
+            json.dumps(
+                {
+                    "plain_dir": "local",
+                    "encrypted_dir": "shared",
+                    "decrypted_dir": "preview",
+                    "keys_dir": "local/keys",
+                }
+            )
+        )
         Path("local").mkdir()
         Path("local/.env.qa-1").write_text("X=test\n")
-        with patch("dotenvx_plaintext_sync.crypto._run_dotenvx", return_value="X=encrypted:x"):
+        with patch(
+            "dotenvx_plaintext_sync.crypto._run_dotenvx",
+            side_effect=["X=encrypted:x", "X=test\n"],
+        ):
             self.assertIn("Warning", self.invoke("encrypt", "qa-1"))
         self.assertTrue(Path("shared/.env.qa-1.enc").is_file())
         Path("local/keys/qa-1.keys").touch()
@@ -181,9 +196,98 @@ class CliTests(unittest.TestCase):
         with patch("subprocess.run", side_effect=OSError(SECRET)):
             self.assertIn("Git", self.invoke("encrypt", "development", code=1))
 
+    def test_git_rules_follow_configured_directories(self):
+        subprocess.run(["git", "init", "-q", "envs"], check=True, capture_output=True)
+        with patch("dotenvx_plaintext_sync.crypto._run_dotenvx") as run:
+            self.assertIn(".gitignore", self.invoke("encrypt", "development", code=1))
+            run.assert_not_called()
+        self.assertFalse(KEY.exists())
+
     def test_unknown_json_key(self):
         Path("dxps.json").write_text('{"typo": "envs"}')
         self.assertIn("dxps.json", self.invoke("encrypt", "development", code=1))
+
+    def test_failed_round_trip_preserves_existing_encrypted_file(self):
+        KEY.parent.mkdir()
+        KEY.touch()
+        ENC.parent.mkdir()
+        ENC.write_bytes(b"previous")
+        for output in ("", "PRIVATE_SETTING=changed", "OTHER=changed"):
+            with (
+                self.subTest(output=output),
+                patch(
+                    "dotenvx_plaintext_sync.crypto._run_dotenvx",
+                    side_effect=["PRIVATE_SETTING=encrypted:dummy", output],
+                ),
+            ):
+                self.invoke("encrypt", "development", code=1)
+                self.assertEqual(ENC.read_bytes(), b"previous")
+                self.assertEqual(list(ENC.parent.iterdir()), [ENC])
+
+    def test_invalid_input_stops_before_encryption(self):
+        for text in ("", "# only", "X=1\nX=2", 'X="oops\n' + SECRET, "X=encrypted:dummy"):
+            PLAIN.write_text(text, encoding="utf-8")
+            with patch("dotenvx_plaintext_sync.crypto._run_dotenvx") as run:
+                self.invoke("-v", "encrypt", "development", code=1)
+                run.assert_not_called()
+                self.assertFalse(ENC.exists())
+                self.assertFalse(KEY.exists())
+
+    def test_unencrypted_tail_or_missing_assignment_is_not_published(self):
+        for text in ("PRIVATE_SETTING=encrypted:data\n" + SECRET, "OTHER=encrypted:data"):
+            with patch("dotenvx_plaintext_sync.crypto._run_dotenvx", return_value=text):
+                self.invoke("encrypt", "development", code=1)
+                self.assertFalse(ENC.exists())
+
+    def test_concurrent_operation_is_rejected(self):
+        KEY.parent.mkdir()
+        with (
+            FileLock(KEY.with_suffix(".keys.lock")),
+            patch("dotenvx_plaintext_sync.crypto._run_dotenvx") as run,
+        ):
+            output = self.invoke("encrypt", "development", code=1)
+            self.assertIn("Another operation", output)
+            run.assert_not_called()
+            self.assertFalse(ENC.exists())
+
+    def test_timeout_does_not_print_captured_output(self):
+        failure = subprocess.TimeoutExpired("dotenvx", 60, output=SECRET.encode())
+        with (
+            patch("dotenvx_plaintext_sync.crypto.require_ignored", return_value=False),
+            patch("subprocess.run", side_effect=failure),
+        ):
+            self.assertIn("timed out", self.invoke("-v", "encrypt", "development", code=1))
+        self.assertFalse(ENC.exists())
+
+    @unittest.skipUnless(shutil.which("dotenvx"), "requires dotenvx")
+    def test_git_project_round_trip_keeps_comments_and_multiline_values(self):
+        subprocess.run(["git", "init", "-q"], check=True, capture_output=True)
+        body = (
+            "# Heading\r\n\r\n"
+            'PRIVATE_SETTING="first\nDOTENV_PUBLIC_KEY=part of value\nlast"\n'
+            "UNICODE=日本語\n"
+            'EMPTY=""\n'
+            "export FLAG=ok # comment\n"
+            "NO_FINAL_NEWLINE=last"
+        ).encode()
+        PLAIN.write_bytes(body)
+        self.invoke("-v", "encrypt", "development")
+        self.assertNotIn(b"part of value", ENC.read_bytes())
+        self.invoke("-v", "decrypt", "development")
+        self.assertEqual(LATEST.read_bytes(), body)
+        self.assertEqual(PLAIN.read_bytes(), body)
+        if os.name == "posix":
+            for path in (LATEST, KEY):
+                self.assertEqual(path.stat().st_mode & 0o077, 0)
+
+    @unittest.skipUnless(shutil.which("dotenvx"), "requires dotenvx")
+    def test_incorrect_decryption_key_keeps_previous_output(self):
+        self.invoke("encrypt", "development")
+        KEY.write_text("DOTENV_PRIVATE_KEY_DEVELOPMENT=" + "1" * 64 + "\n")
+        LATEST.parent.mkdir()
+        LATEST.write_bytes(b"old")
+        self.invoke("decrypt", "development", answer="y\n", code=1)
+        self.assertEqual(LATEST.read_bytes(), b"old")
 
     @unittest.skipUnless(shutil.which("dotenvx"), "requires dotenvx")
     def test_legacy_key_round_trip(self):
@@ -192,11 +296,14 @@ class CliTests(unittest.TestCase):
         shutil.copyfile(PLAIN, ENC)
         subprocess.run(
             ["dotenvx", "encrypt", "-fk", str(KEY), "-f", str(ENC)],
-            check=True, capture_output=True,
+            check=True,
+            capture_output=True,
         )
         old_key = KEY.read_bytes()
+        self.invoke("decrypt", "development")
+        self.assertEqual(LATEST.read_bytes(), PLAIN.read_bytes())
         PLAIN.write_text("REPLACED=one\n")
         self.invoke("encrypt", "development")
         self.assertEqual(old_key, KEY.read_bytes())
-        self.invoke("decrypt", "development")
+        self.invoke("decrypt", "development", answer="y\n")
         self.assertEqual(LATEST.read_text(), PLAIN.read_text())

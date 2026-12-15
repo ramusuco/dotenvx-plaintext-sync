@@ -1,0 +1,60 @@
+name: Tests
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.14']
+        os: [ubuntu-latest, macos-15, windows-latest]
+        include:
+          - os: ubuntu-latest
+            target: linux-amd64
+            sha256: 1b501301d158ec55e43ccec12bc19e18ec13d183f876f6c0854e8f85b0367efe
+          - os: macos-15
+            target: darwin-arm64
+            sha256: b8b3fd84e8dde0bd71d0cd5efa4a94418bd50a6e15000d2999dd487a59406c4e
+          - os: windows-latest
+            target: windows-amd64
+            sha256: 07f82be3fd173057bf3966da71347650fca92d0a73a60206672ba4126830a0e3
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install dotenvx
+        env:
+          TARGET: ${{ matrix.target }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/dotenvx-bin"
+          cd "$RUNNER_TEMP/dotenvx-bin"
+          curl -fsSL --retry 3 "https://github.com/dotenvx/dotenvx/releases/download/v1.51.1/dotenvx-1.51.1-$TARGET.tar.gz" -o dotenvx.tar.gz
+          python -c 'import hashlib,os,pathlib,sys; sys.exit(hashlib.sha256(pathlib.Path("dotenvx.tar.gz").read_bytes()).hexdigest() != os.environ["SHA256"])'
+          tar -xzf dotenvx.tar.gz
+          echo "$RUNNER_TEMP/dotenvx-bin" >> "$GITHUB_PATH"
+      - name: Build and check distribution contents
+        run: |
+          python -m pip install build
+          mkdir -p .env/keys envs/latest
+          touch .env/keys/dev.keys envs/latest/.env.dev dotenvx_plaintext_sync/private.keys
+          python -m build
+          python tools/check_dist.py
+      - name: Test the installed wheel
+        run: |
+          python -m pip install dist/*.whl
+          dotenvx --version
+          dxps --help
+          python -I -m unittest discover -s tests -v

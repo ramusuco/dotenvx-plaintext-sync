@@ -30,7 +30,9 @@ def _run(action: Action, env: str) -> None:
     try:
         cfg = Config.load()
     except (OSError, ValueError, TypeError):
-        raise click.ClickException("Check dxps.json for invalid paths or unknown settings.") from None
+        raise click.ClickException(
+            "Check dxps.json for invalid paths or unknown settings."
+        ) from None
 
     try:
         transform(action, env, cfg)

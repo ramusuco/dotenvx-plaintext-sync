@@ -5,6 +5,8 @@
 !dotenvx_plaintext_sync/
 !dotenvx_plaintext_sync/**
 !tests/test_*.py
+!tools/check_dist.py
+!.github/workflows/ci.yml
 __pycache__/
 !LICENSE
 !README.md

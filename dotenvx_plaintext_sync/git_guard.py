@@ -10,26 +10,31 @@ def _git(*args: str) -> subprocess.CompletedProcess:
         return subprocess.run(
             ["git", *args],
             env={**os.environ, "LC_ALL": "C"},
+            check=False,
             capture_output=True,
         )
     except OSError:
         raise click.ClickException("Cannot run Git to verify ignore rules.") from None
 
 
-def in_repository() -> bool:
-    result = _git("rev-parse", "--is-inside-work-tree")
-    if result.returncode == 0 and result.stdout.strip() == b"true":
+def require_ignored(path: Path, label: str, *, allow_non_repo: bool = False) -> bool:
+    # The configured directories can belong to different repositories. Start
+    # Git in the nearest existing directory even for files we have yet to create.
+    target = path.resolve()
+    parent = target.parent
+    while not parent.exists() and parent != parent.parent:
+        parent = parent.parent
+
+    # Tracked files do not pass check-ignore, even with a matching ignore rule.
+    result = _git("-C", str(parent), "check-ignore", "-q", "--", str(target))
+    if result.returncode == 0:
         return True
-    if result.returncode == 128 and b"fatal: not a git repository (or any" in result.stderr:
-        click.echo("Warning: outside a Git repository. Ignore rules were not checked.", err=True)
-        return False
-    raise click.ClickException("Cannot verify Git repository status.")
-
-
-def require_ignored(path: Path, label: str) -> None:
-    # check-ignore also rejects files already in the index, even with a matching rule.
-    result = _git("check-ignore", "-q", "--", str(path.resolve()))
     if result.returncode == 1:
         raise click.ClickException(f"{label} must be untracked and covered by .gitignore.")
-    if result.returncode != 0:
-        raise click.ClickException(f"Cannot verify Git ignore rules for {label}.")
+    if (
+        allow_non_repo
+        and result.returncode == 128
+        and result.stderr.startswith(b"fatal: not a git repository (or any")
+    ):
+        return False
+    raise click.ClickException(f"Cannot verify Git ignore rules for {label}.")
